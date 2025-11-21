@@ -978,13 +978,17 @@ def _update_cancel_button_state():
     """Enable or disable the cancel button based on handler availability."""
     if not APPKIT_AVAILABLE:
         return
-    notification_window = _ACTIVE_NOTIFICATION
-    if notification_window is None:
-        return
-    cancel_button = getattr(notification_window, "cancel_button", None)
-    if cancel_button is None:
-        return
-    _style_cancel_button(cancel_button, _CANCEL_HANDLER is not None)
+    
+    def _update():
+        notification_window = _ACTIVE_NOTIFICATION
+        if notification_window is None or not getattr(notification_window, "_notification_active", False):
+            return
+        cancel_button = getattr(notification_window, "cancel_button", None)
+        if cancel_button is None:
+            return
+        _style_cancel_button(cancel_button, _CANCEL_HANDLER is not None)
+    
+    _dispatch_to_main(_update)
 
 
 def _handle_cancel_button_press():

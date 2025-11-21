@@ -5,6 +5,7 @@ Handles menu bar UI and capture button clicks.
 
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -690,7 +691,8 @@ class StatusBarController(rumps.App):
                 return
 
             Log.info("Processing captured image with LLM (async thread)")
-            notification_on_llm_processing_start()
+            if not cancel_event.is_set():
+                notification_on_llm_processing_start()
 
             if self._check_and_handle_cancel(cancel_event, "after llm start"):
                 return
@@ -704,7 +706,8 @@ class StatusBarController(rumps.App):
             if vision_event is None:
                 Log.warn("LLM did not extract an event from image")
                 Log.kv({"stage": "menu_action", "result": "no_event_extracted"})
-                notification_on_llm_complete(False)
+                if not self._check_and_handle_cancel(cancel_event, "no event extracted"):
+                    notification_on_llm_complete(False)
                 return
 
             Log.info("Normalizing event data")
@@ -716,10 +719,12 @@ class StatusBarController(rumps.App):
             if normalized_event is None:
                 Log.error("Failed to normalize event")
                 Log.kv({"stage": "menu_action", "result": "normalization_failed"})
-                notification_on_llm_complete(False)
+                if not self._check_and_handle_cancel(cancel_event, "normalization failed"):
+                    notification_on_llm_complete(False)
                 return
 
-            notification_on_llm_complete(True)
+            if not self._check_and_handle_cancel(cancel_event, "before llm complete notification"):
+                notification_on_llm_complete(True)
 
             if self._check_and_handle_cancel(cancel_event, "before calendar creation"):
                 return
@@ -779,6 +784,9 @@ class StatusBarController(rumps.App):
             self._current_cancel_event = None
             self._cancel_callback = None
             self._cancel_notified = False
+            if cancel_event.is_set():
+                time.sleep(0.5)
+                update_notification("Capture cancelled", timeout=2.0)
 
     def _check_and_handle_cancel(self, cancel_event: threading.Event, stage: str) -> bool:
         if not cancel_event.is_set():
