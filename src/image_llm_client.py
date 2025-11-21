@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import sys
 from abc import ABC, abstractmethod
 from typing import Optional, List, Dict, Any, Tuple
 from PIL import Image
@@ -24,6 +25,88 @@ from src.logging_helper import Log
 # (Keep MAX_IMAGE_SIZE and MAX_IMAGE_DIMENSION)
 MAX_IMAGE_SIZE = 20 * 1024 * 1024
 MAX_IMAGE_DIMENSION = 10000
+
+
+def _get_bundled_api_key() -> Optional[str]:
+    """
+    Get API key from app bundle Resources directory (when running as .app).
+    Returns None if not running as bundle or key file not found.
+    """
+    try:
+        # Check if running as a bundled app (py2app)
+        # py2app sets sys.frozen = True and sys.executable points to the binary inside .app/Contents/MacOS/
+        if hasattr(sys, 'frozen') and getattr(sys, 'frozen', False):
+            # Running as bundle - find Resources directory
+            executable_path = Path(sys.executable)
+            resources_dir = None
+            
+            # If executable is inside .app/Contents/MacOS/ScreenCal, go up to Resources
+            if 'Contents' in str(executable_path):
+                # Path is like: /path/to/ScreenCal.app/Contents/MacOS/ScreenCal
+                # Resources is at: /path/to/ScreenCal.app/Contents/Resources
+                resources_dir = executable_path.parent.parent / 'Resources'
+            else:
+                # Try to find .app bundle by looking for Contents directory
+                # Walk up from executable to find .app bundle
+                current = executable_path.parent
+                while current != current.parent:  # Stop at root
+                    if current.suffix == '.app' or (current / 'Contents').exists():
+                        resources_dir = current / 'Contents' / 'Resources'
+                        break
+                    current = current.parent
+            
+            if resources_dir is None:
+                return None
+            
+            api_key_file = resources_dir / 'apiKey'
+            if api_key_file.exists():
+                api_key = api_key_file.read_text(encoding='utf-8').strip()
+                if api_key:
+                    Log.info("API key loaded from app bundle Resources")
+                    return api_key
+    except Exception as e:
+        Log.warn(f"Error reading bundled API key: {e}")
+    
+    return None
+
+
+def _get_bundled_hf_token() -> Optional[str]:
+    """
+    Get Hugging Face token from app bundle Resources directory (when running as .app).
+    Returns None if not running as bundle or token file not found.
+    """
+    try:
+        # Check if running as a bundled app (py2app)
+        if hasattr(sys, 'frozen') and getattr(sys, 'frozen', False):
+            # Running as bundle - find Resources directory
+            executable_path = Path(sys.executable)
+            resources_dir = None
+            
+            # If executable is inside .app/Contents/MacOS/ScreenCal, go up to Resources
+            if 'Contents' in str(executable_path):
+                resources_dir = executable_path.parent.parent / 'Resources'
+            else:
+                # Try to find .app bundle by looking for Contents directory
+                current = executable_path.parent
+                while current != current.parent:  # Stop at root
+                    if current.suffix == '.app' or (current / 'Contents').exists():
+                        resources_dir = current / 'Contents' / 'Resources'
+                        break
+                    current = current.parent
+            
+            if resources_dir is None:
+                return None
+            
+            hf_token_file = resources_dir / 'HF_TOKEN'
+            if hf_token_file.exists():
+                hf_token = hf_token_file.read_text(encoding='utf-8').strip()
+                if hf_token:
+                    Log.info("Hugging Face token loaded from app bundle Resources")
+                    return hf_token
+    except Exception as e:
+        Log.warn(f"Error reading bundled HF token: {e}")
+    
+    return None
 
 
 class ImageLLMClient(ABC):
@@ -1576,15 +1659,27 @@ def get_llm_client() -> ImageLLMClient:
     """
     Factory function to get the appropriate LLM client.
     
-    Environment variables:
+    Token Loading Priority:
+    1. Embedded tokens from app bundle Resources/ (when running as .app)
+       - HF_TOKEN file for Hugging Face token
+       - apiKey file for OpenAI API key
+    2. Environment variables (for development)
+       - HF_API_TOKEN or HUGGINGFACE_API_TOKEN
+       - apiKey
+    3. Default behavior:
+       - If HF token available → Qwen2.5-VL-7B-Instruct (default)
+       - Else if OpenAI key available → OpenAI
+       - Else → Stub client
+    
+    Environment variables (override defaults):
     - USE_STUB: Use stub client (offline testing)
     - USE_STUB_NOEVENT: Use stub client that returns no event
     - USE_LLAMA32: Use Llama-3.2-11B-Vision client (Hugging Face Inference API)
     - USE_QWEN25: Use Qwen2.5-VL-7B-Instruct client (Qwen via Hugging Face)
     - USE_PHI4MM: Use Phi-4-multimodal-instruct client (Phi-4 via Hugging Face Inference API)
     - USE_PADDLEOCR: Use PaddleOCR + OpenAI hybrid (bypasses image safety filters)
-    - apiKey: OpenAI API key (required for OpenAI and PaddleOCR clients)
-    - HF_TOKEN or HUGGINGFACE_API_TOKEN: Hugging Face API token (recommended for Phi-4 and Llama-3.2)
+    - apiKey: OpenAI API key (fallback if no HF token)
+    - HF_API_TOKEN or HUGGINGFACE_API_TOKEN: Hugging Face API token (default if available)
     """
     import os
     
@@ -1620,11 +1715,23 @@ def get_llm_client() -> ImageLLMClient:
         # API token is read from environment variables in Phi4mmImageLLMClient.__init__
         return Phi4mmImageLLMClient()
     
-    api_key = os.getenv("apiKey")
+    # Try to get tokens from embedded bundle first, then environment variables
+    # Default to Qwen if HF token is available, otherwise use OpenAI if apiKey exists
+    hf_token = _get_bundled_hf_token()
+    if not hf_token:
+        hf_token = os.getenv("HF_API_TOKEN") or os.getenv("HUGGINGFACE_API_TOKEN")
     
-    if api_key:
+    api_key = _get_bundled_api_key()
+    if not api_key:
+        api_key = os.getenv("apiKey")
+    
+    # Default to Qwen if HF token is available
+    if hf_token:
+        Log.info("Hugging Face token found - using Qwen2.5-VL-7B-Instruct client (default)")
+        return Qwen25ImageLLMClient(hf_token)
+    elif api_key:
         Log.info("API key found - using OpenAI client")
         return OpenAIImageLLMClient(api_key)
     else:
-        Log.info("No API key - using stub client")
+        Log.info("No API key or HF token - using stub client")
         return StubImageLLMClient()

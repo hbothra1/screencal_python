@@ -1,4 +1,4 @@
-.PHONY: build run test clean
+.PHONY: build run test clean app dmg
 
 build:
 	python3 -m pip install --upgrade pip
@@ -23,6 +23,12 @@ run:
 
 test:
 	python3 -m pytest tests/ -v
+
+app:
+	python3 setup.py py2app
+
+dmg:
+	@./build_dmg.sh $${NAME:-ScreenCal_1}
 
 clean:
 	find . -type d -name __pycache__ -exec rm -r {} + 2>/dev/null || true
